@@ -6,12 +6,12 @@ AI-powered reminder bot accepting natural-language messages from **Telegram** an
 
 ```mermaid
 flowchart LR
-  TG["Telegram User"] -->|"POST /webhook/telegram"| FN["AWS Lambda + Function URL\n(nodejs22.x, arm64)"]
-  EB["EventBridge Scheduler\n8:00 AM IST daily"] -->|"action: daily-digest"| FN
+  TG["Telegram User"] -->|"POST /webhook/telegram"| FN["AWS Lambda + Function URL (nodejs22.x, arm64)"]
+  EB["EventBridge Scheduler (08:00 IST daily)"] -->|"action: daily-digest"| FN
 
-  FN -->|"Cached secrets"| SSM["AWS SSM Parameter Store\n(SecureString)"]
-  FN -->|"Natural language parse\n(model fallback chain)"| LLM["Groq / OpenAI-Compatible API"]
-  FN -->|"GSI queries & O(1) keys"| DDB["Amazon DynamoDB\n(+ gsi_status_date)"]
+  FN -->|"Cached secrets"| SSM["AWS SSM Parameter Store (SecureString)"]
+  FN -->|"NL parse + model fallback"| LLM["Groq / OpenAI-Compatible API"]
+  FN -->|"GSI queries & O(1) keys"| DDB["Amazon DynamoDB (+ gsi_status_date)"]
 
   FN -->|"HTML + text digest"| MT["Mailtrap Sending API"]
   FN -->|"Interactive cards (IPv4 + retries)"| TGAPI["Telegram Bot API"]
