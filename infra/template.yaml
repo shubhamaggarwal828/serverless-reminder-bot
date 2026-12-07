@@ -1,0 +1,233 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AWS Always-Free Omnichannel AI Reminder Bot
+  (Lambda Function URL + DynamoDB + EventBridge Scheduler + SSM Parameter Store)
+
+Parameters:
+  AppName:
+    Type: String
+    Default: reminder-bot
+  SsmPrefix:
+    Type: String
+    Default: /reminder-bot/
+  Timezone:
+    Type: String
+    Default: Asia/Kolkata
+  DailyDigestCron:
+    Type: String
+    Default: cron(0 8 * * ? *)
+  LlmBaseUrl:
+    Type: String
+    Default: https://api.groq.com/openai/v1
+  LlmModel:
+    Type: String
+    Default: qwen/qwen3.8-27b
+  LlmModels:
+    Type: String
+    Default: qwen/qwen3.8-27b,openai/gpt-oss-120b,openai/gpt-oss-20b
+  EmailFromName:
+    Type: String
+    Default: Reminder Bot
+  EmailFrom:
+    Type: String
+    Default: ''
+  EmailTo:
+    Type: String
+    Default: ''
+  AllowedChatIds:
+    Type: String
+    Default: '[]'
+  AllowedTelegramCidrs:
+    Type: String
+    Default: '149.154.160.0/20,91.108.4.0/22'
+  EnforceTelegramIpAllowlist:
+    Type: String
+    Default: 'true'
+  DiscordPublicKey:
+    Type: String
+    Default: ''
+
+Resources:
+  RemindersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AppName}-reminders'
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: due_date
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: gsi_status_date
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: due_date
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+          ProvisionedThroughput:
+            ReadCapacityUnits: 5
+            WriteCapacityUnits: 5
+
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}'
+      RetentionInDays: 14
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AppName}-lambda-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ReminderBotAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:BatchWriteItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt RemindersTable.Arn
+                  - !Sub '${RemindersTable.Arn}/index/gsi_status_date'
+              - Effect: Allow
+                Action:
+                  - ssm:GetParametersByPath
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}*'
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+
+  ReminderBotFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: LambdaLogGroup
+    Properties:
+      FunctionName: !Ref AppName
+      Runtime: nodejs22.x
+      Architectures:
+        - arm64
+      Handler: src/index.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref RemindersTable
+          SSM_PREFIX: !Ref SsmPrefix
+          TIMEZONE: !Ref Timezone
+          LLM_BASE_URL: !Ref LlmBaseUrl
+          LLM_MODEL: !Ref LlmModel
+          LLM_MODELS: !Ref LlmModels
+          EMAIL_FROM_NAME: !Ref EmailFromName
+          EMAIL_FROM: !Ref EmailFrom
+          EMAIL_TO: !Ref EmailTo
+          ALLOWED_CHAT_IDS: !Ref AllowedChatIds
+          ALLOWED_TELEGRAM_CIDRS: !Ref AllowedTelegramCidrs
+          ENFORCE_TELEGRAM_IP_ALLOWLIST: !Ref EnforceTelegramIpAllowlist
+          DISCORD_PUBLIC_KEY: !Ref DiscordPublicKey
+      Code:
+        ZipFile: |
+          export const handler = async () => ({
+            statusCode: 503,
+            body: 'Placeholder: run scripts/deploy.sh to upload bot bundle.',
+          });
+
+  ReminderBotFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt ReminderBotFunction.Arn
+      AuthType: NONE
+
+  ReminderBotUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ReminderBotFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  ReminderBotInvokeViaUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ReminderBotFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AppName}-scheduler-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeReminderBotLambda
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ReminderBotFunction.Arn
+
+  DailyReminderSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AppName}-daily-digest'
+      Description: Daily morning reminder email digest via Mailtrap
+      ScheduleExpression: !Ref DailyDigestCron
+      ScheduleExpressionTimezone: !Ref Timezone
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: ENABLED
+      Target:
+        Arn: !GetAtt ReminderBotFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"action":"daily-digest"}'
+
+Outputs:
+  FunctionUrl:
+    Description: Public Lambda Function URL for Telegram and Discord webhooks
+    Value: !GetAtt ReminderBotFunctionUrl.FunctionUrl
+  FunctionName:
+    Description: Deployed Lambda function name
+    Value: !Ref ReminderBotFunction
+  TableName:
+    Description: DynamoDB reminders table name
+    Value: !Ref RemindersTable
