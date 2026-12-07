@@ -202,3 +202,7 @@ Edit `.env` with your values:
 ```bash
 npm test
 ```
+
+## License
+
+[MIT](LICENSE)

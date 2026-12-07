@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "AWS Always-Free AI-powered omnichannel reminder bot (Lambda, DynamoDB, EventBridge, SSM, Groq/Grok, Mailtrap)",
   "type": "module",
+  "license": "MIT",
   "main": "src/index.mjs",
   "engines": {
     "node": ">=20.0.0"
