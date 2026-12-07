@@ -74,19 +74,45 @@ Every saved reminder gets a short numeric key (`#1`, `#2`, ...).
 - **Email on demand**: `email` (or `digest`) sends today's due reminders right now; `email all` emails all pending reminders.
 - **History / Help**: `history` (or `completed`) and `help`.
 
-## Getting Credentials (Telegram & Discord)
+## Prerequisites
 
-### Telegram
+- **Node.js `>=20`** (for local testing; AWS Lambda runs `nodejs22.x`)
+- **AWS CLI v2** configured (`aws configure`) with permissions for CloudFormation, Lambda, DynamoDB, IAM, SSM Parameter Store, EventBridge Scheduler, and CloudWatch Logs
+- **`zip`** CLI (used by `scripts/deploy.sh` to package the Lambda bundle)
+- Accounts / API keys for:
+  - **Telegram** (bot token via `@BotFather`)
+  - **Groq** (`https://console.groq.com`, free tier) or any OpenAI-compatible LLM endpoint (e.g. xAI Grok)
+  - **Mailtrap** (`https://mailtrap.io`, Email Sending API with a verified sending domain)
+
+## Installation & Deployment Guide
+
+### 1. Clone & Verify Locally
+
+```bash
+git clone https://github.com/shubhamaggarwal828/serverless-reminder-bot.git
+cd serverless-reminder-bot
+npm install
+npm test
+```
+
+### 2. Gather Credentials
+
+#### Telegram
 1. **`TELEGRAM_BOT_TOKEN`**: Open Telegram, message **`@BotFather`**, send `/newbot`, choose a name & username ending in `bot`, and copy the HTTP API token.
 2. **`TELEGRAM_SECRET_TOKEN`**: Generate any random alphanumeric/`_`/`-` string (e.g. `openssl rand -hex 24`).
 3. **Your Telegram Chat ID** (for `ALLOWED_CHAT_IDS`): Message **`@userinfobot`** on Telegram and copy your numeric `Id`.
 
-### Discord
+#### Groq (LLM) & Mailtrap (Email)
+1. **`LLM_API_KEY`**: Create a free API key at [Groq Console](https://console.groq.com/keys) (or set `LLM_BASE_URL=https://api.x.ai/v1` for xAI Grok).
+2. **`MAILTRAP_API_KEY`**: In Mailtrap → **Sending Domains** → verify a domain → copy your Email Sending API token, and set `EMAIL_FROM` to an address on that domain.
+
+#### Discord *(Optional / Currently Paused)*
+> [!NOTE]
+> The `/webhook/discord` route is currently paused in `src/index.mjs` and `scripts/deploy.sh` while Telegram is the primary client.
 1. Go to the **Discord Developer Portal** (`https://discord.com/developers/applications`) → **New Application**.
 2. **`DISCORD_PUBLIC_KEY`**: Under **General Information**, copy **Public Key**.
 3. **Your Discord User ID** (for `ALLOWED_CHAT_IDS`): In Discord app → **Settings → Advanced → Developer Mode** ON → right-click your profile → **Copy User ID**.
-4. *(Once deployed)* Paste `${FUNCTION_URL}webhook/discord` into **General Information → Interactions Endpoint URL** and save (Discord verifies it immediately with a `PING`).
-5. Register a `/remind` slash command once using your Application ID & Bot Token (from the **Bot** tab):
+4. *(If re-enabled)* Paste `${FUNCTION_URL}webhook/discord` into **General Information → Interactions Endpoint URL** and register `/remind`:
    ```bash
    curl -X POST "https://discord.com/api/v10/applications/<APP_ID>/commands" \
      -H "Authorization: Bot <DISCORD_BOT_TOKEN>" \
@@ -94,23 +120,54 @@ Every saved reminder gets a short numeric key (`#1`, `#2`, ...).
      -d '{"name":"remind","description":"Add, list, or complete reminders","options":[{"name":"text","description":"Reminder message, list, or done <key>","type":3,"required":true}]}'
    ```
 
-## Quick Setup & Deploy
+### 3. Configure Environment Variables
 
-1. Copy `.env.example` to `.env` and fill in your values.
-2. Upload the 4 secrets (`LLM_API_KEY`, `MAILTRAP_API_KEY`, `TELEGRAM_SECRET_TOKEN`, `TELEGRAM_BOT_TOKEN`) to SSM Parameter Store:
+```bash
+cp .env.example .env
+```
+
+Edit `.env` with your values:
+- **Non-secret config** (deployed as Lambda environment variables by `scripts/deploy.sh`): `AWS_REGION`, `TIMEZONE`, `LLM_BASE_URL`, `LLM_MODELS`, `EMAIL_FROM_NAME`, `EMAIL_FROM`, `EMAIL_TO`, `ALLOWED_CHAT_IDS`.
+- **Secrets** (uploaded to AWS SSM Parameter Store `SecureString` by `scripts/setup-ssm.sh`, never committed): `LLM_API_KEY`, `MAILTRAP_API_KEY`, `TELEGRAM_SECRET_TOKEN`, `TELEGRAM_BOT_TOKEN`.
+
+### 4. Upload Secrets & Deploy to AWS
+
+1. Upload the 4 secrets to AWS SSM Parameter Store:
    ```bash
    ./scripts/setup-ssm.sh
    ```
-3. Deploy CloudFormation stack (which sets non-secret Lambda environment variables from `.env`) and Lambda code:
+2. Deploy the CloudFormation stack (`DynamoDB`, `Lambda`, `Function URL`, `EventBridge Scheduler`, `IAM`) and upload the Lambda zip bundle:
    ```bash
    ./scripts/deploy.sh
    ```
-4. Register the printed Function URL with Telegram:
+   Copy the `Function URL` printed at the end of the deployment output.
+
+### 5. Register Telegram Webhook & Verify
+
+1. Point Telegram to your Lambda Function URL:
    ```bash
+   set -a && source .env && set +a
+   FUNCTION_URL="https://<your-lambda-url>.lambda-url.ap-south-1.on.aws/"
+
    curl -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
      -H "Content-Type: application/json" \
      -d "{\"url\":\"${FUNCTION_URL}webhook/telegram\",\"secret_token\":\"${TELEGRAM_SECRET_TOKEN}\"}"
    ```
+2. Verify the authenticated health endpoint:
+   ```bash
+   curl -H "X-Telegram-Bot-Api-Secret-Token: ${TELEGRAM_SECRET_TOKEN}" "${FUNCTION_URL}health"
+   # Expected: {"ok":true,"timezone":"Asia/Kolkata"}
+   ```
+3. Open your bot in Telegram and send `help` or a reminder like `"Pay electricity bill tomorrow"`.
+
+### Updating & Teardown
+
+- **Redeploy code/config changes:** `./scripts/deploy.sh`
+- **Rotate secrets in SSM:** update `.env` and rerun `./scripts/setup-ssm.sh`
+- **Delete all AWS resources:**
+  ```bash
+  aws cloudformation delete-stack --stack-name reminder-bot --region "${AWS_REGION:-ap-south-1}"
+  ```
 
 ## Privacy & Security
 
